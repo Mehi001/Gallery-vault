@@ -6,7 +6,7 @@ final sharedPreferencesProvider = Provider<SharedPreferences>((ref) {
   throw UnimplementedError('Initialize SharedPreferences in main.dart');
 });
 
-const String defaultServerUrl = 'http://192.168.1.132:7788';
+const String defaultServerUrl = 'http://100.117.249.112:7788';
 const String defaultAuthToken = '50de70af01a2f3782082a3a3077f2e9b';
 
 class ServerSettings {

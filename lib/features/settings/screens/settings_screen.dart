@@ -233,7 +233,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         controller: _ipController,
                         decoration: const InputDecoration(
                           labelText: 'Server URL',
-                          hintText: 'http://192.168.1.132:7788',
+                          hintText: 'http://100.117.249.112:7788',
                           prefixIcon: Icon(Icons.dns_outlined),
                           border: OutlineInputBorder(borderRadius: AppRadius.radiusM),
                           filled: true,

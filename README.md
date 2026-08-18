@@ -97,5 +97,5 @@ lib/
 
 3. **Serveri tənzimləyin:**
    - Tətbiqdə yuxarı sağ küncdəki **Sazlamalar (Çarx)** ikonuna toxunun.
-   - Ev serverinizin IP ünvanını (məsələn: `http://192.168.1.132:7788`) və təhlükəsizlik tokeninizi (`X-Auth-Token`) daxil edin.
+   - Ev serverinizin IP ünvanını (məsələn: `http://100.117.249.112:7788`) və təhlükəsizlik tokeninizi (`X-Auth-Token`) daxil edin.
    - **"Yadda Saxla və Bağlantını Yoxla"** düyməsini sıxaraq serverlə əlaqəni test edin.
