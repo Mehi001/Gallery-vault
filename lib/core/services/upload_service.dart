@@ -6,8 +6,6 @@ import '../api/api_client.dart';
 import '../api/api_endpoints.dart';
 import '../database/queue_repository.dart';
 
-// (Aradakı kodları saxlayırıq, mən ancaq lazımi funksiyaları dəyişəcəyəm)
-
 enum UploadItemState { queued, uploading, completed, failed, skipped }
 
 class UploadItemProgress {
@@ -50,6 +48,7 @@ class UploadItemProgress {
 
 class UploadSyncState {
   final bool isSyncing;
+  final bool isFetchingServer;
   final int totalCount;
   final int completedCount;
   final int failedCount;
@@ -66,6 +65,7 @@ class UploadSyncState {
 
   const UploadSyncState({
     this.isSyncing = false,
+    this.isFetchingServer = false,
     this.totalCount = 0,
     this.completedCount = 0,
     this.failedCount = 0,
@@ -83,6 +83,7 @@ class UploadSyncState {
 
   UploadSyncState copyWith({
     bool? isSyncing,
+    bool? isFetchingServer,
     int? totalCount,
     int? completedCount,
     int? failedCount,
@@ -99,6 +100,7 @@ class UploadSyncState {
   }) {
     return UploadSyncState(
       isSyncing: isSyncing ?? this.isSyncing,
+      isFetchingServer: isFetchingServer ?? this.isFetchingServer,
       totalCount: totalCount ?? this.totalCount,
       completedCount: completedCount ?? this.completedCount,
       failedCount: failedCount ?? this.failedCount,
@@ -122,7 +124,13 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
   bool _cancelRequested = false;
 
   UploadNotifier(this._dio, this._queueRepo) : super(const UploadSyncState()) {
-    loadQueuedItems();
+    _init();
+  }
+
+  Future<void> _init() async {
+    await loadQueuedItems();
+    // Serverdəki mövcud arxiv fayllarını arxa planda sinxronlaşdır
+    fetchServerVaultFiles(silent: true);
   }
 
   Future<void> loadQueuedItems() async {
@@ -160,6 +168,181 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
       totalBytes: totalBytes,
       items: itemProgressList,
     );
+  }
+
+  /// Tətbiq başladıqda və ya əl ilə yeniləndikdə serverdəki bütün arxiv fayllarını tələb edir
+  Future<void> fetchServerVaultFiles({bool silent = false}) async {
+    if (state.isFetchingServer) return;
+    if (!silent) {
+      state = state.copyWith(isFetchingServer: true);
+    }
+
+    try {
+      final response = await _dio.get(
+        ApiEndpoints.files,
+        queryParameters: {'limit': 5000, 'offset': 0},
+      );
+
+      if (response.statusCode == 200 && response.data is List) {
+        final serverList = (response.data as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+
+        final addedOrUpdated = await _queueRepo.syncServerFiles(serverList);
+        await loadQueuedItems();
+
+        if (!silent) {
+          state = state.copyWith(
+            isFetchingServer: false,
+            successMessage: 'Serverdən ${serverList.length} fayl uğurla sinxronlaşdırıldı ($addedOrUpdated yeni)',
+          );
+        }
+      } else {
+        if (!silent) {
+          state = state.copyWith(
+            isFetchingServer: false,
+            errorMessage: 'Serverdən fayllar oxuna bilmədi (Status: ${response.statusCode})',
+          );
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        state = state.copyWith(
+          isFetchingServer: false,
+          errorMessage: 'Serverlə əlaqə qurulmadı: ${_formatErrorMessage(e)}',
+        );
+      }
+    } finally {
+      if (state.isFetchingServer) {
+        state = state.copyWith(isFetchingServer: false);
+      }
+    }
+  }
+
+  /// Tək bir faylı serverdən və/və ya telefondan silir
+  Future<bool> deleteVaultItem(
+    QueueItem item, {
+    bool deleteFromServer = true,
+    bool deleteFromDevice = false,
+  }) async {
+    try {
+      // 1. Serverdən silmə
+      if (deleteFromServer) {
+        try {
+          if (item.serverId != null) {
+            await _dio.delete(ApiEndpoints.deleteFile(item.serverId!));
+          } else {
+            await _dio.delete(ApiEndpoints.deleteFileByHash(item.hash));
+          }
+        } catch (e) {
+          // Əgər 404-dürsə onsuz da serverdə yoxdur, davam et
+          if (e is DioException && e.response?.statusCode == 404) {
+            // Artıq silinib
+          } else {
+            // Alternativ olaraq heşlə silməyi yoxla
+            try {
+              await _dio.delete(ApiEndpoints.deleteFileByHash(item.hash));
+            } catch (_) {}
+          }
+        }
+      }
+
+      // 2. Telefondan silmə
+      if (deleteFromDevice) {
+        final file = File(item.path);
+        if (file.existsSync()) {
+          try {
+            await file.delete();
+          } catch (_) {}
+        }
+
+        // Qalereyadan PhotoManager ilə silmə
+        if (!item.id.startsWith('srv_')) {
+          try {
+            await import_pm.PhotoManager.editor.deleteWithIds([item.id]);
+          } catch (_) {}
+        }
+      }
+
+      // 3. Lokal verilənlər bazasından silmə
+      await _queueRepo.removeItem(item.id);
+      await _queueRepo.removeItemByHash(item.hash);
+
+      await loadQueuedItems();
+      return true;
+    } catch (e) {
+      state = state.copyWith(errorMessage: 'Fayl silinərkən xəta: $e');
+      return false;
+    }
+  }
+
+  /// Çoxlu faylları eyni anda serverdən və/və ya telefondan silir
+  Future<int> deleteBatchVaultItems(
+    List<QueueItem> items, {
+    bool deleteFromServer = true,
+    bool deleteFromDevice = false,
+  }) async {
+    if (items.isEmpty) return 0;
+    int deletedCount = 0;
+
+    try {
+      // 1. Serverdən toplu silmə sorğusu
+      if (deleteFromServer) {
+        final fileIds = items.where((e) => e.serverId != null).map((e) => e.serverId!).toList();
+        final hashes = items.map((e) => e.hash).toSet().toList();
+
+        try {
+          await _dio.post(
+            ApiEndpoints.deleteBatch,
+            data: {
+              if (fileIds.isNotEmpty) 'file_ids': fileIds,
+              'hashes': hashes,
+            },
+          );
+        } catch (_) {
+          // Fallback: Tək-tək heşlə silmə
+          for (final h in hashes) {
+            try {
+              await _dio.delete(ApiEndpoints.deleteFileByHash(h));
+            } catch (_) {}
+          }
+        }
+      }
+
+      // 2. Cihazdan silmə
+      final assetIdsToDelete = <String>[];
+      for (final item in items) {
+        if (deleteFromDevice) {
+          final file = File(item.path);
+          if (file.existsSync()) {
+            try {
+              await file.delete();
+            } catch (_) {}
+          }
+          if (!item.id.startsWith('srv_')) {
+            assetIdsToDelete.add(item.id);
+          }
+        }
+
+        // 3. Lokal bazadan sil
+        await _queueRepo.removeItem(item.id);
+        await _queueRepo.removeItemByHash(item.hash);
+        deletedCount++;
+      }
+
+      if (deleteFromDevice && assetIdsToDelete.isNotEmpty) {
+        try {
+          await import_pm.PhotoManager.editor.deleteWithIds(assetIdsToDelete);
+        } catch (_) {}
+      }
+
+      await loadQueuedItems();
+      return deletedCount;
+    } catch (e) {
+      state = state.copyWith(errorMessage: 'Toplu silmə xətası: $e');
+      await loadQueuedItems();
+      return deletedCount;
+    }
   }
 
   Future<void> cancelSync() async {
@@ -271,6 +454,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
             status: QueueStatus.synced,
             albumTag: item.albumTag,
             addedAt: item.addedAt,
+            serverId: item.serverId,
           );
           completed++;
           final file = File(item.path);
@@ -345,6 +529,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
             status: QueueStatus.synced,
             albumTag: item.albumTag,
             addedAt: item.addedAt,
+            serverId: item.serverId,
           );
           completed++;
           final file = File(item.path);
@@ -376,7 +561,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
       String? finalErrorMsg;
 
       if (failed > 0 && completed == 0) {
-        finalErrorMsg = 'Yedəkləmə uğursuz oldu ($failed fayl yüklənmədi. Səbəbi öyrənmək üçün detallara baxın)';
+        finalErrorMsg = 'Yedəkləmə uğursuz oldu ($failed fayl yüklənmədi)';
       } else if (failed > 0 && completed > 0) {
         finalSuccessMsg = 'Yedəkləmə qismən tamamlandı ($completed uğurlu, $failed xəta)';
       } else if (completed > 0) {
@@ -412,14 +597,12 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
     try {
       File file = File(item.path);
       if (!await file.exists()) {
-        // Cached path ola bilər, entity ID ilə yenidən yoxlayaq
         try {
           final entity = await import_pm.AssetEntity.fromId(item.id);
           if (entity != null) {
             final newFile = await entity.originFile ?? await entity.file;
             if (newFile != null && await newFile.exists()) {
               file = newFile;
-              // Yenilənmiş fiziki yolu bazada yeniləyək
               await _queueRepo.addItem(QueueItem(
                 id: item.id,
                 path: newFile.path,
@@ -427,6 +610,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
                 status: item.status,
                 albumTag: item.albumTag,
                 addedAt: item.addedAt,
+                serverId: item.serverId,
               ));
             }
           }
@@ -435,7 +619,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
 
       if (!await file.exists()) {
         await _queueRepo.removeItem(item.id);
-        return 'Fayl telefonda tapılmadı (Keş silinib)';
+        return 'Fayl telefonda tapılmadı';
       }
 
       return await _uploadDirect(item, file, onProgress);
@@ -465,6 +649,11 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
+        if (response.data is Map && response.data['file_id'] != null) {
+          final serverId = response.data['file_id'] as int;
+          await _queueRepo.markAsSynced(item.id, serverId: serverId);
+          await _queueRepo.markHashAsSynced(item.hash, serverId: serverId);
+        }
         return null;
       }
       return 'Server xətası: Status ${response.statusCode}';
@@ -479,7 +668,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
       if (statusCode == 401 || statusCode == 403) {
         return 'İcazə xətası (403): X-Auth-Token açarı yanlışdır';
       } else if (statusCode == 404) {
-        return 'Serverdə upload endpointi tapılmadı (404)';
+        return 'Serverdə endpoint tapılmadı (404)';
       } else if (statusCode == 413) {
         return 'Fayl ölçüsü server üçün çox böyükdür (413)';
       } else if (statusCode != null) {
@@ -489,7 +678,7 @@ class UploadNotifier extends StateNotifier<UploadSyncState> {
                  error.type == DioExceptionType.receiveTimeout) {
         return 'Şəbəkə vaxt aşımı: Server cavab vermədi';
       } else if (error.type == DioExceptionType.connectionError) {
-        return 'Serverə qoşulmaq mümkün olmadı (IP və ya Wi-Fi yoxlayın)';
+        return 'Serverə qoşulmaq mümkün olmadı';
       }
       return 'Bağlantı xətası: ${error.message}';
     }

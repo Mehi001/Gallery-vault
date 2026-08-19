@@ -21,6 +21,7 @@ class AppColors {
   static const Color danger = Colors.redAccent;
   static const Color dangerDark = Color(0xFFE53935);
   static const Color warning = Colors.orangeAccent;
+  static const Color warningDark = Color(0xFFFB8C00);
 
   // Mətn və Neytral rənglər
   static const Color textLight = Colors.white;

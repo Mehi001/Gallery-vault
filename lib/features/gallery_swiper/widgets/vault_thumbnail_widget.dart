@@ -1,11 +1,13 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_manager/photo_manager.dart';
+import '../../../core/api/api_client.dart';
 import '../../../core/database/queue_repository.dart';
 import '../../../core/utils/media_cache.dart';
 
-class VaultThumbnailWidget extends StatefulWidget {
+class VaultThumbnailWidget extends ConsumerStatefulWidget {
   final QueueItem item;
   final BoxFit fit;
 
@@ -16,10 +18,10 @@ class VaultThumbnailWidget extends StatefulWidget {
   });
 
   @override
-  State<VaultThumbnailWidget> createState() => _VaultThumbnailWidgetState();
+  ConsumerState<VaultThumbnailWidget> createState() => _VaultThumbnailWidgetState();
 }
 
-class _VaultThumbnailWidgetState extends State<VaultThumbnailWidget> {
+class _VaultThumbnailWidgetState extends ConsumerState<VaultThumbnailWidget> {
   Uint8List? _cachedThumbnail;
   bool _isLocalFileAvailable = false;
   bool _isLoading = true;
@@ -96,24 +98,26 @@ class _VaultThumbnailWidgetState extends State<VaultThumbnailWidget> {
     }
 
     // 4. Əgər birbaşa keş faylı silinibdirsə, lakin Entity qalırsa
-    try {
-      final entity = await AssetEntity.fromId(item.id);
-      if (entity != null) {
-        final thumb = await MediaCache.instance.loadThumbnail(
-          entity,
-          size: const ThumbnailSize(250, 250),
-          quality: 75,
-        );
-        if (mounted && thumb != null) {
-          setState(() {
-            _cachedThumbnail = thumb;
-            _isLocalFileAvailable = true;
-            _isLoading = false;
-          });
-          return;
+    if (!item.id.startsWith('srv_')) {
+      try {
+        final entity = await AssetEntity.fromId(item.id);
+        if (entity != null) {
+          final thumb = await MediaCache.instance.loadThumbnail(
+            entity,
+            size: const ThumbnailSize(250, 250),
+            quality: 75,
+          );
+          if (mounted && thumb != null) {
+            setState(() {
+              _cachedThumbnail = thumb;
+              _isLocalFileAvailable = true;
+              _isLoading = false;
+            });
+            return;
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     _isLocalFileAvailable = false;
     if (mounted) {
@@ -149,7 +153,33 @@ class _VaultThumbnailWidgetState extends State<VaultThumbnailWidget> {
       );
     }
 
-    // C) Yüklənir
+    // C) Əgər yalnız serverdədirsə, server miniatürünü yüklə
+    if (!_isLocalFileAvailable && widget.item.serverId != null) {
+      final settings = ref.watch(settingsNotifierProvider);
+      final thumbUrl = '${settings.serverUrl}/api/v1/vault/files/${widget.item.serverId}/thumbnail';
+
+      return Image.network(
+        thumbUrl,
+        fit: widget.fit,
+        headers: {'X-Auth-Token': settings.authToken},
+        errorBuilder: (_, __, ___) => _buildFallbackIcon(),
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          return Container(
+            color: Colors.grey.shade900,
+            child: const Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.lightBlueAccent),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    // D) Yüklənir
     if (_isLoading) {
       return Container(
         color: Colors.grey.shade900,

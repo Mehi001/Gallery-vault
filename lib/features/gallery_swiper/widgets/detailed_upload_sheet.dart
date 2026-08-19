@@ -25,13 +25,16 @@ class DetailedUploadSheet extends ConsumerStatefulWidget {
 
 class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
   int _selectedFilter = 0; // 0: Hamısı, 1: Serverdə olanlar, 2: Gözləyənlər, 3: Telefonda olanlar
+  bool _isSelectionMode = false;
+  final Set<String> _selectedItemIds = {};
 
   @override
   void initState() {
     super.initState();
-    // Modal açılanda siyahını yeniləyək ki, yeni seçilmişlər dərhal görünsün
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(uploadNotifierProvider.notifier).loadQueuedItems();
+      // Serverdən də son vəziyyəti çəkək
+      ref.read(uploadNotifierProvider.notifier).fetchServerVaultFiles(silent: true);
     });
   }
 
@@ -59,32 +62,128 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
         lower.endsWith('.3gp');
   }
 
+  void _toggleSelection(String id) {
+    setState(() {
+      if (_selectedItemIds.contains(id)) {
+        _selectedItemIds.remove(id);
+        if (_selectedItemIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedItemIds.add(id);
+        _isSelectionMode = true;
+      }
+    });
+  }
+
+  void _selectAll(List<UploadItemProgress> items) {
+    setState(() {
+      if (_selectedItemIds.length == items.length) {
+        _selectedItemIds.clear();
+        _isSelectionMode = false;
+      } else {
+        _selectedItemIds.clear();
+        _selectedItemIds.addAll(items.map((e) => e.item.id));
+        _isSelectionMode = true;
+      }
+    });
+  }
+
+  Future<void> _handleBatchDelete(List<QueueItem> allItems) async {
+    final itemsToDelete = allItems.where((e) => _selectedItemIds.contains(e.id)).toList();
+    if (itemsToDelete.isEmpty) return;
+
+    final hasLocal = itemsToDelete.any((e) => File(e.path).existsSync());
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).cardColor,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_sweep_rounded, color: Colors.redAccent),
+            const SizedBox(width: 10),
+            Text('${itemsToDelete.length} Faylı Sil', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+          ],
+        ),
+        content: Text(
+          hasLocal
+              ? 'Seçilmiş ${itemsToDelete.length} faylı necə silmək istəyirsiniz?'
+              : 'Seçilmiş ${itemsToDelete.length} fayl server arxivindən birdəfəlik silinəcək. Davam edilsin?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Ləğv et', style: TextStyle(color: Colors.white70)),
+          ),
+          if (hasLocal)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'server_only'),
+              child: const Text('Yalnız Serverdən Sil', style: TextStyle(color: Colors.amberAccent)),
+            ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, hasLocal ? 'both' : 'server_only'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent.shade700,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(hasLocal ? 'Həm Serverdən, Həm Telefondan' : 'Bəli, Sil'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null || result == 'cancel') return;
+
+    final deleteFromServer = result == 'server_only' || result == 'both';
+    final deleteFromDevice = result == 'both';
+
+    final deletedCount = await ref.read(uploadNotifierProvider.notifier).deleteBatchVaultItems(
+          itemsToDelete,
+          deleteFromServer: deleteFromServer,
+          deleteFromDevice: deleteFromDevice,
+        );
+
+    ref.read(swiperControllerProvider.notifier).loadQueueCounts();
+
+    setState(() {
+      _selectedItemIds.clear();
+      _isSelectionMode = false;
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ $deletedCount fayl uğurla silindi'),
+          backgroundColor: Colors.green.shade800,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final uploadState = ref.watch(uploadNotifierProvider);
     final uploadNotifier = ref.read(uploadNotifierProvider.notifier);
     final swiperNotifier = ref.read(swiperControllerProvider.notifier);
 
-    final height = MediaQuery.of(context).size.height * 0.88;
+    final height = MediaQuery.of(context).size.height * 0.90;
 
     final failedCount = uploadState.items.where((e) => e.status == UploadItemState.failed).length;
 
     // Filter Items
     final filteredItems = uploadState.items.where((e) {
       if (_selectedFilter == 1) {
-        // Yedəklənənlər (Serverdə olanlar)
         return e.isSynced;
       } else if (_selectedFilter == 2) {
-        // Yüklənəcəklər (Gözləyənlər)
         return e.item.status == QueueStatus.upload && !e.isSynced && e.status != UploadItemState.failed;
       } else if (_selectedFilter == 3) {
-        // Telefonda olanlar (Lokalda mövcuddur)
         return File(e.item.path).existsSync();
       } else if (_selectedFilter == 4) {
-        // Xəta alanlar
         return e.status == UploadItemState.failed;
       }
-      return true; // Hamısı
+      return true;
     }).toList();
 
     final syncedCount = uploadState.items.where((e) => e.isSynced).length;
@@ -101,7 +200,7 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Qapaq Hissəsi
+          // 1. Qapaq Tutacağı
           Center(
             child: Container(
               width: 44,
@@ -114,47 +213,57 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
           ),
           const SizedBox(height: 14),
 
-          // 2. Başlıq və Canlı Sürət
+          // 2. Başlıq, Canlı Sürət və Server Sync Düyməsi
           Row(
             children: [
               const Icon(Icons.cloud_done_rounded, color: Colors.lightBlueAccent, size: 26),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Vault Ehtiyat Nüsxəsi & Qalereya',
+                  'Vault Ehtiyat Nüsxəsi & Arxiv',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
               ),
-              if (uploadState.isSyncing)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.lightBlueAccent.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.lightBlueAccent),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.bolt_rounded, color: Colors.amberAccent, size: 16),
-                      const SizedBox(width: 4),
-                      Text(
-                        uploadState.speedFormatted,
-                        style: const TextStyle(
-                          color: Colors.lightBlueAccent,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
+              // Serverdən Yeniləmə Düyməsi
+              IconButton(
+                icon: uploadState.isFetchingServer
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.lightBlueAccent),
+                      )
+                    : const Icon(Icons.sync_rounded, color: Colors.lightBlueAccent, size: 24),
+                tooltip: 'Serverlə Sinxronlaşdır',
+                onPressed: uploadState.isFetchingServer
+                    ? null
+                    : () async {
+                        await uploadNotifier.fetchServerVaultFiles(silent: false);
+                        swiperNotifier.loadQueueCounts();
+                      },
+              ),
+              // Çoxlu Seçim Rejimi Düyməsi
+              IconButton(
+                icon: Icon(
+                  _isSelectionMode ? Icons.check_box_rounded : Icons.checklist_rtl_rounded,
+                  color: _isSelectionMode ? Colors.amberAccent : Colors.white70,
+                  size: 24,
                 ),
+                tooltip: _isSelectionMode ? 'Seçimi Bitir' : 'Çoxlu Seçim',
+                onPressed: () {
+                  setState(() {
+                    _isSelectionMode = !_isSelectionMode;
+                    if (!_isSelectionMode) {
+                      _selectedItemIds.clear();
+                    }
+                  });
+                },
+              ),
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
 
           // 3. Tərəqqi və Vəziyyət Kartı
           Container(
@@ -174,7 +283,7 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                       child: Text(
                         uploadState.isSyncing
                             ? 'Sinxronizasiya icra olunur...'
-                            : 'Yedəklənib: $syncedCount • Gözləyir: $pendingCount${failedCount > 0 ? " • ⚠️ Xəta: $failedCount" : ""}',
+                            : 'Arxivdə: $syncedCount • Gözləyir: $pendingCount${failedCount > 0 ? " • ⚠️ Xəta: $failedCount" : ""}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
@@ -256,24 +365,38 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
 
           const SizedBox(height: 10),
 
-          // 4. Filtr Nişanları (Google Photos üslubu)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _buildFilterChip(0, 'Hamısı (${uploadState.items.length})'),
-                const SizedBox(width: 8),
-                _buildFilterChip(1, '☁️ Serverdə ($syncedCount)'),
-                const SizedBox(width: 8),
-                _buildFilterChip(2, '⏳ Gözləyən ($pendingCount)'),
-                const SizedBox(width: 8),
-                _buildFilterChip(3, '📱 Telefonda ($localCount)'),
-                if (failedCount > 0) ...[
-                  const SizedBox(width: 8),
-                  _buildFilterChip(4, '⚠️ Xətalar ($failedCount)', isError: true),
-                ],
-              ],
-            ),
+          // 4. Filtr Nişanları və Seçim Əməliyyatları
+          Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _buildFilterChip(0, 'Hamısı (${uploadState.items.length})'),
+                      const SizedBox(width: 8),
+                      _buildFilterChip(1, '☁️ Serverdə ($syncedCount)'),
+                      const SizedBox(width: 8),
+                      _buildFilterChip(2, '⏳ Gözləyən ($pendingCount)'),
+                      const SizedBox(width: 8),
+                      _buildFilterChip(3, '📱 Telefonda ($localCount)'),
+                      if (failedCount > 0) ...[
+                        const SizedBox(width: 8),
+                        _buildFilterChip(4, '⚠️ Xətalar ($failedCount)', isError: true),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (_isSelectionMode)
+                TextButton(
+                  onPressed: () => _selectAll(filteredItems),
+                  child: Text(
+                    _selectedItemIds.length == filteredItems.length ? 'Bütün Ləğv' : 'Hamısını Seç',
+                    style: const TextStyle(fontSize: 12, color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
+                  ),
+                ),
+            ],
           ),
 
           const SizedBox(height: 10),
@@ -281,8 +404,21 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
           // 5. Google Photos Üslubunda Media Şəbəkəsi (Grid)
           Expanded(
             child: filteredItems.isEmpty
-                ? const Center(
-                    child: Text('Bu bölmədə media yoxdur', style: TextStyle(color: Colors.grey)),
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.cloud_off_rounded, size: 48, color: Colors.white24),
+                        const SizedBox(height: 10),
+                        const Text('Bu bölmədə media yoxdur', style: TextStyle(color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: () => uploadNotifier.fetchServerVaultFiles(silent: false),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Serverdən Yoxla'),
+                        ),
+                      ],
+                    ),
                   )
                 : GridView.builder(
                     gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -300,41 +436,52 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                       final isUploading = itemProgress.status == UploadItemState.uploading;
                       final isFailed = itemProgress.status == UploadItemState.failed;
                       final isVideo = _isVideoFile(item.path);
+                      final isSelected = _selectedItemIds.contains(item.id);
 
                       return GestureDetector(
                         onTap: () {
-                          if (isFailed && itemProgress.error != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('⚠️ Xəta: ${itemProgress.error}'),
-                                backgroundColor: Colors.redAccent.shade700,
-                                duration: const Duration(seconds: 4),
-                              ),
-                            );
+                          if (_isSelectionMode) {
+                            _toggleSelection(item.id);
                           } else {
-                            MediaViewerModal.showFromQueueItem(context, item);
+                            if (isFailed && itemProgress.error != null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('⚠️ Xəta: ${itemProgress.error}'),
+                                  backgroundColor: Colors.redAccent.shade700,
+                                  duration: const Duration(seconds: 4),
+                                ),
+                              );
+                            } else {
+                              MediaViewerModal.showFromQueueItem(context, item);
+                            }
                           }
                         },
-                        child: Container(
+                        onLongPress: () {
+                          _toggleSelection(item.id);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
                           decoration: BoxDecoration(
                             color: Theme.of(context).cardColor,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: isFailed
-                                  ? Colors.redAccent
-                                  : isUploading
-                                      ? Colors.lightBlueAccent
-                                      : isSynced
-                                          ? Colors.tealAccent.withValues(alpha: 0.3)
-                                          : Colors.white12,
-                              width: (isUploading || isFailed) ? 2 : 1,
+                              color: isSelected
+                                  ? Colors.amberAccent
+                                  : isFailed
+                                      ? Colors.redAccent
+                                      : isUploading
+                                          ? Colors.lightBlueAccent
+                                          : isSynced
+                                              ? Colors.tealAccent.withValues(alpha: 0.3)
+                                              : Colors.white12,
+                              width: (isSelected || isUploading || isFailed) ? 2.5 : 1,
                             ),
                           ),
                           clipBehavior: Clip.antiAlias,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              // A) Adaptiv Yerli Qapaq Şəkli / Miniatür (Serverə sorğu göndərmədən)
+                              // A) Miniatür
                               VaultThumbnailWidget(
                                 item: item,
                                 fit: BoxFit.cover,
@@ -357,7 +504,7 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                                 ),
                               ),
 
-                              // C) Yuxarı Vəziyyət İkonları (Bulud / Telefon Qaydası)
+                              // C) Vəziyyət İkonları
                               Positioned(
                                 top: 5,
                                 left: 5,
@@ -370,18 +517,14 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      // 1. Əgər telefonda mövcuddursa -> Telefon İkonu
                                       if (isLocalExists)
                                         const Icon(
                                           Icons.phone_android_rounded,
                                           size: 13,
                                           color: Colors.white,
                                         ),
-
                                       if (isLocalExists && isSynced)
                                         const SizedBox(width: 3),
-
-                                      // 2. Əgər serverdə yedəklənibsə -> Bulud İkonu
                                       if (isSynced)
                                         const Icon(
                                           Icons.cloud_done_rounded,
@@ -393,26 +536,27 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                                 ),
                               ),
 
-                              // C2) Xəta İkonu
-                              if (isFailed)
+                              // C2) Seçim Checkbox-u
+                              if (_isSelectionMode)
                                 Positioned(
                                   top: 5,
                                   right: 5,
                                   child: Container(
-                                    padding: const EdgeInsets.all(3),
                                     decoration: BoxDecoration(
-                                      color: Colors.redAccent.shade700,
+                                      color: isSelected ? Colors.amberAccent : Colors.black54,
                                       shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white, width: 1.5),
                                     ),
-                                    child: const Icon(
-                                      Icons.priority_high_rounded,
-                                      size: 13,
-                                      color: Colors.white,
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(
+                                      Icons.check,
+                                      size: 14,
+                                      color: isSelected ? Colors.black : Colors.transparent,
                                     ),
                                   ),
                                 ),
 
-                              // D) Mərkəzdə Videodursa Play Düyməsi / Yüklənirsə Çarx
+                              // D) Mərkəzdə Play / Yükləmə Çarxı
                               if (isUploading)
                                 Center(
                                   child: Container(
@@ -463,7 +607,7 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
                                   ),
                                 ),
 
-                              // E) Alt Məlumat: YALNIZ TARİX (Ad yoxdur!)
+                              // E) Alt Tarix
                               Positioned(
                                 bottom: 4,
                                 left: 4,
@@ -494,8 +638,39 @@ class _DetailedUploadSheetState extends ConsumerState<DetailedUploadSheet> {
 
           const SizedBox(height: 10),
 
-          // 6. Əməliyyat Düyməsi
-          if (uploadState.isSyncing)
+          // 6. Əməliyyat Paneli
+          if (_isSelectionMode && _selectedItemIds.isNotEmpty)
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => _handleBatchDelete(uploadState.items.map((e) => e.item).toList()),
+                    icon: const Icon(Icons.delete_forever_rounded, color: Colors.white),
+                    label: Text(
+                      'Seçilmişləri Sil (${_selectedItemIds.length})',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.redAccent.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  onPressed: () {
+                    setState(() {
+                      _selectedItemIds.clear();
+                      _isSelectionMode = false;
+                    });
+                  },
+                ),
+              ],
+            )
+          else if (uploadState.isSyncing)
             ElevatedButton.icon(
               onPressed: () => uploadNotifier.cancelSync(),
               icon: const Icon(Icons.stop_circle_outlined, color: Colors.white),

@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_card_swiper/flutter_card_swiper.dart';
+import '../../../core/database/queue_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../controllers/swiper_controller.dart';
@@ -9,6 +11,7 @@ import '../widgets/photo_card.dart';
 import '../widgets/action_bar.dart';
 import '../widgets/album_selection_sheet.dart';
 import '../widgets/month_review_dialog.dart';
+import '../widgets/cleanup_suggestions_modal.dart';
 import '../../settings/screens/settings_screen.dart';
 
 class GallerySwiperScreen extends ConsumerStatefulWidget {
@@ -20,6 +23,33 @@ class GallerySwiperScreen extends ConsumerStatefulWidget {
 
 class _GallerySwiperScreenState extends ConsumerState<GallerySwiperScreen> {
   final CardSwiperController _cardSwiperController = CardSwiperController();
+  int _oldSyncedCount = 0;
+  int _oldSyncedBytes = 0;
+  bool _isCleanupBannerDismissed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkOldSyncedItems();
+  }
+
+  Future<void> _checkOldSyncedItems() async {
+    try {
+      final repo = ref.read(queueRepositoryProvider);
+      final items = await repo.getOldSyncedItemsStillOnDevice(days: 45);
+      int bytes = 0;
+      for (final it in items) {
+        final f = File(it.path);
+        if (f.existsSync()) bytes += f.lengthSync();
+      }
+      if (mounted) {
+        setState(() {
+          _oldSyncedCount = items.length;
+          _oldSyncedBytes = bytes;
+        });
+      }
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -168,6 +198,84 @@ class _GallerySwiperScreenState extends ConsumerState<GallerySwiperScreen> {
     );
   }
 
+  Widget _buildCleanupSuggestionBanner(BuildContext context) {
+    String sizeStr = '';
+    if (_oldSyncedBytes < 1024 * 1024 * 1024) {
+      sizeStr = '${(_oldSyncedBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    } else {
+      sizeStr = '${(_oldSyncedBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            Colors.amber.shade900.withValues(alpha: 0.35),
+            Colors.blueGrey.shade900.withValues(alpha: 0.45),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.amberAccent.withValues(alpha: 0.2),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.auto_delete_outlined, color: Colors.amberAccent, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '💡 Yaddaşda Yer Açın',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.amberAccent),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$_oldSyncedCount fayl 45+ gündür serverdədir (~$sizeStr)',
+                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              await CleanupSuggestionsModal.show(context, initialDays: 45);
+              _checkOldSyncedItems();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.amberAccent,
+              foregroundColor: Colors.black87,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 32),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Təmizlə', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+            onPressed: () {
+              setState(() {
+                _isCleanupBannerDismissed = true;
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(swiperControllerProvider);
@@ -222,80 +330,85 @@ class _GallerySwiperScreenState extends ConsumerState<GallerySwiperScreen> {
         ],
       ),
       body: SafeArea(
-        child: state.isLoading
-            ? const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: AppSpacing.m),
-                    Text('Medialar oxunur və qruplaşdırılır...', style: TextStyle(color: AppColors.textMuted)),
-                  ],
-                ),
-              )
-            : state.isPermissionDenied
-                ? _buildPermissionView(notifier)
-                : state.isMonthCompleted
-                    ? _buildMonthCompletedView(context, state, notifier)
-                    : state.photos.isEmpty
-                        ? _buildEmptyState(notifier)
-                        : Column(
-                            children: [
-                              Expanded(
-                                child: CardSwiper(
-                                  controller: _cardSwiperController,
-                                  cardsCount: state.photos.length,
-                                  numberOfCardsDisplayed: 3,
-                                  backCardOffset: const Offset(0, 26),
-                                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.l, vertical: AppSpacing.sm),
-                                  allowedSwipeDirection: const AllowedSwipeDirection.all(),
-                                  onSwipe: (previousIndex, currentIndex, direction) {
-                                    HapticFeedback.lightImpact();
+        child: Column(
+          children: [
+            // Əgər 45+ günlük yedəklənmiş fayllar varsa banneri göstər
+            if (_oldSyncedCount > 0 && !_isCleanupBannerDismissed)
+              _buildCleanupSuggestionBanner(context),
 
-                                    if (direction == CardSwiperDirection.left) {
-                                      // Sola swipe -> Saxla (Keep)
-                                      notifier.onSwipeLeft(previousIndex);
-                                    } else if (direction == CardSwiperDirection.right) {
-                                      // Sağa swipe -> Zibil (Trash Queue)
-                                      notifier.onSwipeRight(previousIndex);
-                                    } else if (direction == CardSwiperDirection.top) {
-                                      // Yuxarı swipe -> Serverə Arxiv (Vault Backup)
-                                      notifier.onSwipeUp(previousIndex);
-                                    } else if (direction == CardSwiperDirection.bottom) {
-                                      // Aşağı swipe -> Albom seçimi vərəqi
-                                      AlbumSelectionSheet.show(context).then((selectedAlbum) {
-                                        notifier.onSwipeDown(
-                                          previousIndex,
-                                          albumTag: selectedAlbum ?? 'default',
-                                        );
-                                      });
-                                    }
+            Expanded(
+              child: state.isLoading
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(),
+                          SizedBox(height: AppSpacing.m),
+                          Text('Medialar oxunur və qruplaşdırılır...', style: TextStyle(color: AppColors.textMuted)),
+                        ],
+                      ),
+                    )
+                  : state.isPermissionDenied
+                      ? _buildPermissionView(notifier)
+                      : state.isMonthCompleted
+                          ? _buildMonthCompletedView(context, state, notifier)
+                          : state.photos.isEmpty
+                              ? _buildEmptyState(notifier)
+                              : Column(
+                                  children: [
+                                    Expanded(
+                                      child: CardSwiper(
+                                        controller: _cardSwiperController,
+                                        cardsCount: state.photos.length,
+                                        numberOfCardsDisplayed: 3,
+                                        backCardOffset: const Offset(0, 26),
+                                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.l, vertical: AppSpacing.sm),
+                                        allowedSwipeDirection: const AllowedSwipeDirection.all(),
+                                        onSwipe: (previousIndex, currentIndex, direction) {
+                                          HapticFeedback.lightImpact();
 
-                                    // Əgər ayın sonuncu fotosu idisə, avtomatik icmal pəncərəsini aç
-                                    if (previousIndex + 1 >= state.photos.length) {
-                                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                                        if (mounted) {
-                                          MonthReviewDialog.show(context);
-                                        }
-                                      });
-                                    }
+                                          if (direction == CardSwiperDirection.left) {
+                                            notifier.onSwipeLeft(previousIndex);
+                                          } else if (direction == CardSwiperDirection.right) {
+                                            notifier.onSwipeRight(previousIndex);
+                                          } else if (direction == CardSwiperDirection.top) {
+                                            notifier.onSwipeUp(previousIndex);
+                                          } else if (direction == CardSwiperDirection.bottom) {
+                                            AlbumSelectionSheet.show(context).then((selectedAlbum) {
+                                              notifier.onSwipeDown(
+                                                previousIndex,
+                                                albumTag: selectedAlbum ?? 'default',
+                                              );
+                                            });
+                                          }
 
-                                    return true;
-                                  },
-                                  cardBuilder: (context, index, hOffset, vOffset) {
-                                    return PhotoCard(
-                                      photo: state.photos[index],
-                                      horizontalOffsetPercentage: hOffset,
-                                      verticalOffsetPercentage: vOffset,
-                                    );
-                                  },
+                                          if (previousIndex + 1 >= state.photos.length) {
+                                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                                              if (mounted) {
+                                                MonthReviewDialog.show(context);
+                                              }
+                                            });
+                                          }
+
+                                          return true;
+                                        },
+                                        cardBuilder: (context, index, hOffset, vOffset) {
+                                          return PhotoCard(
+                                            photo: state.photos[index],
+                                            horizontalOffsetPercentage: hOffset,
+                                            verticalOffsetPercentage: vOffset,
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                    ActionBar(
+                                      cardSwiperController: _cardSwiperController,
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              ActionBar(
-                                cardSwiperController: _cardSwiperController,
-                              ),
-                            ],
-                          ),
+            ),
+          ],
+        ),
       ),
     );
   }

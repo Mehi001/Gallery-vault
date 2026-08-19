@@ -6,8 +6,8 @@ final sharedPreferencesProvider = Provider<SharedPreferences>((ref) {
   throw UnimplementedError('Initialize SharedPreferences in main.dart');
 });
 
-const String defaultServerUrl = 'http://100.117.249.112:7788';
-const String defaultAuthToken = '50de70af01a2f3782082a3a3077f2e9b';
+const String defaultServerUrl = 'http://192.168.1.100:7788';
+const String defaultAuthToken = 'your_secure_auth_token_here';
 
 class ServerSettings {
   final String serverUrl;
@@ -35,9 +35,7 @@ class SettingsNotifier extends StateNotifier<ServerSettings> {
   SettingsNotifier(this._prefs)
       : super(ServerSettings(
           serverUrl: _prefs.getString('server_ip') ?? defaultServerUrl,
-          authToken: (_prefs.getString('auth_token') == null || _prefs.getString('auth_token') == 'gv_super_secret_token_12345')
-              ? defaultAuthToken
-              : _prefs.getString('auth_token')!,
+          authToken: _prefs.getString('auth_token') ?? defaultAuthToken,
         ));
 
   Future<void> updateSettings({required String serverUrl, required String authToken}) async {

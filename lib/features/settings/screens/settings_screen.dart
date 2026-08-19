@@ -5,6 +5,7 @@ import '../../../core/api/api_client.dart';
 import '../../../core/api/api_endpoints.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
+import 'notification_settings_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -233,7 +234,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         controller: _ipController,
                         decoration: const InputDecoration(
                           labelText: 'Server URL',
-                          hintText: 'http://100.117.249.112:7788',
+                          hintText: 'http://192.168.1.100:7788',
                           prefixIcon: Icon(Icons.dns_outlined),
                           border: OutlineInputBorder(borderRadius: AppRadius.radiusM),
                           filled: true,
@@ -262,6 +263,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ],
                   ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.m),
+              Card(
+                elevation: 0,
+                color: Theme.of(context).cardColor,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: AppRadius.radiusM,
+                  side: BorderSide(color: AppColors.borderLight12),
+                ),
+                child: ListTile(
+                  leading: const Icon(Icons.notifications_outlined, color: AppColors.accentBlue),
+                  title: const Text('Bildiriş Sazlamaları'),
+                  subtitle: const Text('Xatırlatmalar və yeni şəkil xəbərdarlıqları'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const NotificationSettingsScreen(),
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: AppSpacing.xl),

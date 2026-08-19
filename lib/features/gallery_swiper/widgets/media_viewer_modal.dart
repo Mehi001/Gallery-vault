@@ -1,11 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:video_player/video_player.dart';
+import '../../../core/api/api_client.dart';
 import '../../../core/database/queue_repository.dart';
+import '../../../core/services/upload_service.dart';
+import '../controllers/swiper_controller.dart';
 import '../models/photo_item.dart';
 
-class MediaViewerModal extends StatefulWidget {
+class MediaViewerModal extends ConsumerStatefulWidget {
   final PhotoItem? photo;
   final QueueItem? queueItem;
   final String? directPath;
@@ -40,12 +44,14 @@ class MediaViewerModal extends StatefulWidget {
   }
 
   @override
-  State<MediaViewerModal> createState() => _MediaViewerModalState();
+  ConsumerState<MediaViewerModal> createState() => _MediaViewerModalState();
 }
 
-class _MediaViewerModalState extends State<MediaViewerModal> {
+class _MediaViewerModalState extends ConsumerState<MediaViewerModal> {
   File? _file;
+  String? _remoteUrl;
   bool _isLoading = true;
+  bool _isDeleting = false;
   final TransformationController _transformationController = TransformationController();
   TapDownDetails? _doubleTapDetails;
 
@@ -89,15 +95,21 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
 
   Future<void> _loadFile() async {
     File? file;
+    String? remoteUrl;
+
     if (widget.photo != null) {
-      file = await widget.photo!.entity.originFile ?? await widget.photo!.entity.file;
+      try {
+        file = await widget.photo!.entity.originFile ?? await widget.photo!.entity.file;
+      } catch (_) {}
     } else if (widget.queueItem != null) {
-      final f = File(widget.queueItem!.path);
+      final qItem = widget.queueItem!;
+      final f = File(qItem.path);
+
       if (f.existsSync()) {
         file = f;
-      } else {
+      } else if (!qItem.id.startsWith('srv_')) {
         try {
-          final entity = await AssetEntity.fromId(widget.queueItem!.id);
+          final entity = await AssetEntity.fromId(qItem.id);
           if (entity != null) {
             final recovered = await entity.originFile ?? await entity.file;
             if (recovered != null && recovered.existsSync()) {
@@ -105,6 +117,12 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
             }
           }
         } catch (_) {}
+      }
+
+      // Əgər lokalda tapılmadısa və serverdə varsa
+      if (file == null && qItem.serverId != null) {
+        final settings = ref.read(settingsNotifierProvider);
+        remoteUrl = '${settings.serverUrl}/api/v1/vault/files/${qItem.serverId}/download';
       }
     } else if (widget.directPath != null) {
       final f = File(widget.directPath!);
@@ -114,17 +132,42 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
     if (mounted) {
       setState(() {
         _file = file;
+        _remoteUrl = remoteUrl;
         _isLoading = false;
       });
 
-      if (_isVideo && file != null) {
-        _initVideo(file);
+      if (_isVideo) {
+        if (file != null) {
+          _initLocalVideo(file);
+        } else if (remoteUrl != null) {
+          _initRemoteVideo(remoteUrl);
+        }
       }
     }
   }
 
-  Future<void> _initVideo(File file) async {
+  Future<void> _initLocalVideo(File file) async {
     _videoController = VideoPlayerController.file(file);
+    try {
+      await _videoController!.initialize();
+      _videoController!.addListener(() {
+        if (mounted) setState(() {});
+      });
+      _videoController!.play();
+      if (mounted) {
+        setState(() {
+          _isVideoInitialized = true;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _initRemoteVideo(String url) async {
+    final settings = ref.read(settingsNotifierProvider);
+    _videoController = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      httpHeaders: {'X-Auth-Token': settings.authToken},
+    );
     try {
       await _videoController!.initialize();
       _videoController!.addListener(() {
@@ -155,6 +198,78 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
     }
   }
 
+  Future<void> _confirmAndDelete() async {
+    if (widget.queueItem == null) return;
+    final item = widget.queueItem!;
+    final hasLocal = File(item.path).existsSync();
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).cardColor,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+            SizedBox(width: 10),
+            Text('Faylı Sil', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          ],
+        ),
+        content: Text(
+          hasLocal
+              ? 'Bu faylı server arxivindən və ya telefondan silmək istəyirsiniz?'
+              : 'Bu fayl server arxivindən birdəfəlik silinəcək. Davam edilsin?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Ləğv et', style: TextStyle(color: Colors.white70)),
+          ),
+          if (hasLocal)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'server_only'),
+              child: const Text('Yalnız Serverdən Sil', style: TextStyle(color: Colors.amberAccent)),
+            ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, hasLocal ? 'both' : 'server_only'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent.shade700,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(hasLocal ? 'Həm Serverdən, Həm Telefondan' : 'Bəli, Sil'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null || result == 'cancel') return;
+
+    setState(() {
+      _isDeleting = true;
+    });
+
+    final deleteFromServer = result == 'server_only' || result == 'both';
+    final deleteFromDevice = result == 'both';
+
+    final success = await ref.read(uploadNotifierProvider.notifier).deleteVaultItem(
+          item,
+          deleteFromServer: deleteFromServer,
+          deleteFromDevice: deleteFromDevice,
+        );
+
+    ref.read(swiperControllerProvider.notifier).loadQueueCounts();
+
+    if (mounted) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(success ? '✅ Fayl uğurla silindi' : '❌ Silinmə zamanı xəta baş verdi'),
+          backgroundColor: success ? Colors.green.shade800 : Colors.redAccent.shade700,
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _transformationController.dispose();
@@ -173,7 +288,7 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
             Center(
               child: _isLoading
                   ? const CircularProgressIndicator(color: Colors.white)
-                  : _file == null
+                  : (_file == null && _remoteUrl == null)
                       ? const Text('Fayl tapılmadı və ya telefondan silinib', style: TextStyle(color: Colors.white70))
                       : _isVideo
                           ? _buildVideoContent()
@@ -198,16 +313,44 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
                       onPressed: () => Navigator.pop(context),
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      _format,
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          _format,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                      ),
+                      if (widget.queueItem != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent.withValues(alpha: 0.25),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.redAccent.shade400, width: 1.2),
+                          ),
+                          child: _isDeleting
+                              ? const Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.redAccent),
+                                  ),
+                                )
+                              : IconButton(
+                                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 22),
+                                  tooltip: 'Serverdən Sil',
+                                  onPressed: _confirmAndDelete,
+                                ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
@@ -247,6 +390,8 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
   }
 
   Widget _buildImageContent() {
+    final settings = ref.watch(settingsNotifierProvider);
+
     return GestureDetector(
       onDoubleTapDown: (details) => _doubleTapDetails = details,
       onDoubleTap: _handleDoubleTap,
@@ -254,10 +399,23 @@ class _MediaViewerModalState extends State<MediaViewerModal> {
         transformationController: _transformationController,
         minScale: 0.8,
         maxScale: 5.0,
-        child: Image.file(
-          _file!,
-          fit: BoxFit.contain,
-        ),
+        child: _file != null
+            ? Image.file(
+                _file!,
+                fit: BoxFit.contain,
+              )
+            : Image.network(
+                _remoteUrl!,
+                headers: {'X-Auth-Token': settings.authToken},
+                fit: BoxFit.contain,
+                loadingBuilder: (context, child, loadingProgress) {
+                  if (loadingProgress == null) return child;
+                  return const Center(child: CircularProgressIndicator(color: Colors.lightBlueAccent));
+                },
+                errorBuilder: (_, __, ___) => const Center(
+                  child: Text('Şəkil serverdən yüklənə bilmədi', style: TextStyle(color: Colors.white70)),
+                ),
+              ),
       ),
     );
   }

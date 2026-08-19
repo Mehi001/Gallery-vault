@@ -11,6 +11,18 @@
 .svn/
 .swiftpm/
 migrate_working_dir/
+*.bak
+*.tmp
+*.temp
+
+# Environment & Secrets (Crucial for Git Security)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
 
 # IntelliJ related
 *.iml
@@ -18,16 +30,15 @@ migrate_working_dir/
 *.iws
 .idea/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+# VS Code related
+.vscode/
 
 # Flutter/Dart/Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
 .flutter-plugins-dependencies
+.flutter-plugins
 .pub-cache/
 .pub/
 /build/
@@ -39,7 +50,31 @@ app.*.symbols
 # Obfuscation related
 app.*.map.json
 
-# Android Studio will place build artifacts here
+# Android Studio & Build Artifacts
 /android/app/debug
 /android/app/profile
 /android/app/release
+/android/local.properties
+/android/.gradle/
+/android/captures/
+/android/.cxx/
+/android/**/*.keystore
+/android/**/*.jks
+/android/**/key.properties
+/android/**/google-services.json
+
+# iOS Artifacts & Secrets
+/ios/Pods/
+/ios/.symlinks/
+/ios/Flutter/Generated.xcconfig
+/ios/Flutter/flutter_export_environment.sh
+/ios/Flutter/Flutter.podspec
+/ios/Flutter/app.flx
+/ios/Flutter/app.zip
+/ios/Flutter/flutter_assets/
+/ios/Runner/GeneratedPluginRegistrant.*
+/ios/**/GoogleService-Info.plist
+/ios/**/*.mobileprovision
+/ios/**/*.p12
+/ios/**/DerivedData/
+

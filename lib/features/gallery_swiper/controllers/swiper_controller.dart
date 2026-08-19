@@ -265,10 +265,14 @@ class SwiperController extends StateNotifier<SwiperState> {
       }).toList();
     }
 
-    final photos = entities.map((e) => PhotoItem(
-      entity: e,
-      albumName: _activeAlbum?.name,
-    )).toList();
+    final swipedIds = await _queueRepo.getAllSwipedIds();
+    final photos = entities
+        .where((e) => !swipedIds.contains(e.id))
+        .map((e) => PhotoItem(
+              entity: e,
+              albumName: _activeAlbum?.name,
+            ))
+        .toList();
 
     // İlk 6 şəklin keşini anında arxa planda yüklə (0ms lag)
     MediaCache.instance.prefetch(entities, count: 6);

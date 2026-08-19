@@ -19,7 +19,7 @@ class AppDatabase {
 
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
     );
@@ -37,7 +37,8 @@ CREATE TABLE queue_items (
   hash $textType,
   status $textType,
   album_tag TEXT DEFAULT 'default',
-  added_at $integerType
+  added_at $integerType,
+  server_id INTEGER
 )
 ''');
   }
@@ -45,6 +46,9 @@ CREATE TABLE queue_items (
   Future _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) {
       await db.execute("ALTER TABLE queue_items ADD COLUMN album_tag TEXT DEFAULT 'default'");
+    }
+    if (oldVersion < 3) {
+      await db.execute("ALTER TABLE queue_items ADD COLUMN server_id INTEGER");
     }
   }
 

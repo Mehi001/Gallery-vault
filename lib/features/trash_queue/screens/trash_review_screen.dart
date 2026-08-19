@@ -87,11 +87,49 @@ class _TrashReviewScreenState extends ConsumerState<TrashReviewScreen> {
     if (confirmed == true) {
       setState(() => _isLoading = true);
 
-      final ids = _trashItems.map((e) => e.id).toList();
-      try {
-        final result = await PhotoManager.editor.deleteWithIds(ids);
-        final repo = ref.read(queueRepositoryProvider);
+      final repo = ref.read(queueRepositoryProvider);
+      final List<String> validIds = [];
+      final List<String> alreadyDeletedIds = [];
 
+      for (final item in _trashItems) {
+        try {
+          final entity = await AssetEntity.fromId(item.id);
+          if (entity != null) {
+            final file = await entity.originFile ?? await entity.file;
+            if (file != null && await file.exists()) {
+              validIds.add(item.id);
+              continue;
+            }
+          }
+        } catch (_) {}
+        alreadyDeletedIds.add(item.id);
+      }
+
+      // SQLite-dan artıq silinmiş olanları təmizləyirik
+      for (final id in alreadyDeletedIds) {
+        await repo.removeItem(id);
+      }
+
+      if (validIds.isEmpty) {
+        await _loadTrashItems();
+        ref.read(swiperControllerProvider.notifier).loadQueueCounts();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Bütün fayllar artıq cihazdan silinib, siyahı yeniləndi'),
+              backgroundColor: AppColors.successDark,
+            ),
+          );
+          if (_trashItems.isEmpty) {
+            Navigator.pop(context);
+          }
+        }
+        setState(() => _isLoading = false);
+        return;
+      }
+
+      try {
+        final result = await PhotoManager.editor.deleteWithIds(validIds);
         if (result.isNotEmpty) {
           for (final deletedId in result) {
             await repo.removeItem(deletedId);
